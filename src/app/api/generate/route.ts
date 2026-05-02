@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
       ]
 
       const result = await chatCompletion(messages, {
-        model: 'gemma-3-27b-it',
+        model: 'google-gemma-4-31b-it',
         temperature: 0.85,
         maxTokens: 1200,
       })

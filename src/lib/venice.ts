@@ -30,7 +30,7 @@ export async function chatCompletion(
     method: 'POST',
     headers: headers(),
     body: JSON.stringify({
-      model: options?.model || 'gemma-3-27b-it',
+      model: options?.model || 'google-gemma-4-31b-it',
       messages,
       temperature: options?.temperature ?? 0.8,
       max_tokens: options?.maxTokens ?? 1500,
