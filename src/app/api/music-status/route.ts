@@ -12,11 +12,17 @@ export async function POST(req: NextRequest) {
     const result = await retrieveMusic(model, queueId)
 
     if (result.status === 'COMPLETE' && result.audio) {
-      // Audio is ready — return as base64
       const base64 = result.audio.toString('base64')
       return NextResponse.json({
         status: 'COMPLETE',
         musicBase64: base64,
+      })
+    }
+
+    if (result.status === 'FAILED') {
+      return NextResponse.json({
+        status: 'FAILED',
+        error: result.error || 'Music generation failed',
       })
     }
 

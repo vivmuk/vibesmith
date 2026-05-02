@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import Link from 'next/link'
 import { MOODS, type MoodId } from '@/lib/types'
 
@@ -13,6 +13,7 @@ function SparkIcon() {
 }
 
 type ForgeState = 'input' | 'generating' | 'complete'
+type MusicStatus = 'pending' | 'queued' | 'processing' | 'complete' | 'failed'
 
 interface ForgeResult {
   id: string
@@ -35,7 +36,15 @@ export default function ForgePage() {
   const [result, setResult] = useState<ForgeResult | null>(null)
   const [progress, setProgress] = useState({ reading: false, image: false, narration: false, music: false })
   const [error, setError] = useState<string | null>(null)
-  const [musicStatus, setMusicStatus] = useState<'pending' | 'processing' | 'complete' | 'failed'>('pending')
+  const [musicStatus, setMusicStatus] = useState<MusicStatus>('pending')
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  // Cleanup poll timer on unmount
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current)
+    }
+  }, [])
 
   const canForge = selectedMood && description.trim().length >= 5
 
@@ -45,6 +54,7 @@ export default function ForgePage() {
     setState('generating')
     setError(null)
     setProgress({ reading: false, image: false, narration: false, music: false })
+    setMusicStatus('pending')
 
     const mood = MOODS.find(m => m.id === selectedMood)!
 
@@ -99,7 +109,7 @@ export default function ForgePage() {
       setProgress(p => ({ ...p, narration: true }))
 
       // Step 3: Queue music (async, poll later)
-      let musicResult: { queueId?: string; model?: string } = {}
+      let musicResult: { queueId?: string; model?: string; error?: string } = {}
       try {
         const musicRes = await fetch('/api/generate', {
           method: 'POST',
@@ -112,8 +122,8 @@ export default function ForgePage() {
         if (musicRes.ok) {
           musicResult = await musicRes.json()
           if (musicResult.queueId && musicResult.model) {
+            setMusicStatus('queued')
             setProgress(p => ({ ...p, music: true }))
-            setMusicStatus('processing')
           } else {
             console.warn('Music queue returned no id:', musicResult)
             setMusicStatus('failed')
@@ -157,9 +167,11 @@ export default function ForgePage() {
     }
   }
 
-  async function pollMusic(queueId: string, model: string, vibeId: string) {
+  function pollMusic(queueId: string, model: string, vibeId: string) {
     let attempts = 0
     const maxAttempts = 60 // 5 minutes at 5s intervals
+    let consecutiveErrors = 0
+    const maxConsecutiveErrors = 5
 
     const poll = async () => {
       try {
@@ -169,31 +181,70 @@ export default function ForgePage() {
           body: JSON.stringify({ queueId, model }),
         })
 
-        if (!res.ok) throw new Error('poll failed')
+        if (!res.ok) {
+          consecutiveErrors++
+          if (consecutiveErrors >= maxConsecutiveErrors) {
+            setMusicStatus('failed')
+            return
+          }
+          // Retry on transient error
+          pollTimerRef.current = setTimeout(poll, 5000)
+          return
+        }
 
+        consecutiveErrors = 0
         const data = await res.json()
 
         if (data.status === 'COMPLETE' && data.musicBase64) {
           setMusicStatus('complete')
           setResult(prev => prev ? { ...prev, musicBase64: data.musicBase64 } : prev)
           updateVibeWithMusic(vibeId, data.musicBase64)
+          return // Done
+        }
+
+        if (data.status === 'FAILED') {
+          console.error('Music generation failed:', data.error)
+          setMusicStatus('failed')
           return
         }
+
+        // PROCESSING — still generating
+        setMusicStatus('processing')
       } catch {
-        // Continue polling
+        consecutiveErrors++
+        if (consecutiveErrors >= maxConsecutiveErrors) {
+          setMusicStatus('failed')
+          return
+        }
       }
 
       attempts++
       if (attempts < maxAttempts) {
-        setTimeout(poll, 5000)
+        pollTimerRef.current = setTimeout(poll, 5000)
       } else {
         setMusicStatus('failed')
       }
     }
 
-    // Initial delay for processing
-    setTimeout(poll, 10000)
+    // Initial delay — music typically takes 15-60s to generate
+    // Use average_execution_time from queue response if available, otherwise 10s
+    pollTimerRef.current = setTimeout(poll, 10000)
   }
+
+  function resetState() {
+    if (pollTimerRef.current) clearTimeout(pollTimerRef.current)
+    setState('input')
+    setResult(null)
+    setSelectedMood(null)
+    setDescription('')
+    setProgress({ reading: false, image: false, narration: false, music: false })
+    setMusicStatus('pending')
+    setError(null)
+  }
+
+  // Derive soundtrack progress state: show as "done" only when music is complete
+  const musicDone = musicStatus === 'complete'
+  const musicLoading = musicStatus === 'queued' || musicStatus === 'processing'
 
   return (
     <main className="min-h-screen flex flex-col">
@@ -296,7 +347,7 @@ export default function ForgePage() {
                 { label: 'Reading', done: progress.reading, icon: '📜' },
                 { label: 'Art Card', done: progress.image, icon: '🎨' },
                 { label: 'Voice Narration', done: progress.narration, icon: '🗣️' },
-                { label: 'Soundtrack', done: progress.music, icon: '🎵' },
+                { label: 'Soundtrack', done: progress.music, loading: musicLoading, icon: '🎵' },
               ].map((step) => (
                 <div
                   key={step.label}
@@ -312,8 +363,10 @@ export default function ForgePage() {
                   }`}>
                     {step.label}
                   </span>
-                  {step.done ? (
+                  {step.done && !step.loading ? (
                     <span className="text-accent text-sm">✓</span>
+                  ) : step.done && step.loading ? (
+                    <span className="text-xs text-base-400">queued</span>
                   ) : (
                     <div className="w-4 h-4 border-2 border-base-500 border-t-transparent rounded-full animate-spin" />
                   )}
@@ -366,11 +419,15 @@ export default function ForgePage() {
                 )}
 
                 {/* Music status */}
-                {musicStatus === 'processing' && (
+                {(musicStatus === 'queued' || musicStatus === 'processing') && (
                   <div className="mb-6 p-4 rounded-xl bg-surface-raised border border-border">
                     <div className="flex items-center gap-2">
                       <div className="w-4 h-4 border-2 border-accent border-t-transparent rounded-full animate-spin" />
-                      <span className="text-sm text-base-300">🎵 Your custom soundtrack is still forging...</span>
+                      <span className="text-sm text-base-300">
+                        {musicStatus === 'queued'
+                          ? '🎵 Soundtrack queued, waiting to generate...'
+                          : '🎵 Your custom soundtrack is forging...'}
+                      </span>
                     </div>
                   </div>
                 )}
@@ -423,12 +480,7 @@ export default function ForgePage() {
               <Link
                 href="/forge"
                 onClick={() => {
-                  setState('input')
-                  setResult(null)
-                  setSelectedMood(null)
-                  setDescription('')
-                  setProgress({ reading: false, image: false, narration: false, music: false })
-                  setMusicStatus('pending')
+                  resetState()
                 }}
                 className="flex-1 py-3 rounded-xl bg-accent text-base-950 font-display font-700 text-center hover:bg-accent-hover transition-colors"
               >

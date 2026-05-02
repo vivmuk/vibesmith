@@ -160,33 +160,66 @@ export async function queueMusic(params: {
 export async function retrieveMusic(
   model: string,
   queueId: string
-): Promise<{ status: 'PROCESSING' | 'COMPLETE'; audio?: Buffer; averageExecutionTime?: number }> {
+): Promise<{ status: 'PROCESSING' | 'COMPLETE' | 'FAILED'; audio?: Buffer; averageExecutionTime?: number; error?: string }> {
   const res = await fetch(`${VENICE_BASE}/audio/retrieve`, {
     method: 'POST',
     headers: headers(),
     body: JSON.stringify({ model, queue_id: queueId, delete_media_on_completion: true }),
   });
 
+  if (!res.ok) {
+    // HTTP error from Venice — queue_id may be invalid/expired
+    const text = await res.text().catch(() => '');
+    return { status: 'FAILED', error: `Retrieve error ${res.status}: ${text.slice(0, 200)}` };
+  }
+
   const contentType = res.headers.get('content-type') ?? '';
 
-  if (contentType.startsWith('audio/')) {
+  // Venice returns binary audio when complete (content-type: audio/mpeg)
+  if (contentType.startsWith('audio/') || contentType.startsWith('application/octet-stream')) {
     const arrayBuf = await res.arrayBuffer();
     return { status: 'COMPLETE', audio: Buffer.from(arrayBuf) };
   }
 
-  const data = await res.json();
-  if (data.status === 'PROCESSING') {
-    return { status: 'PROCESSING', averageExecutionTime: data.average_execution_time };
-  }
+  // Otherwise it's JSON — could be PROCESSING, an error, or (edge case) a successful response
+  // Read the body ONCE as text, then decide how to parse
+  const bodyText = await res.text();
 
-  // Completed but content-type wasn't audio — try reading as buffer anyway
-  if (res.ok) {
-    const arrayBuf = await res.arrayBuffer();
-    if (arrayBuf.byteLength > 1000) {
-      return { status: 'COMPLETE', audio: Buffer.from(arrayBuf) };
+  try {
+    const data = JSON.parse(bodyText);
+
+    if (data.status === 'PROCESSING') {
+      return { status: 'PROCESSING', averageExecutionTime: data.average_execution_time };
+    }
+
+    // Some models return { status: 'COMPLETE', ... } as JSON with a URL or base64
+    if (data.status === 'COMPLETE' && data.url) {
+      // Fetch the audio from the provided URL
+      const audioRes = await fetch(data.url);
+      const audioBuf = await audioRes.arrayBuffer();
+      return { status: 'COMPLETE', audio: Buffer.from(audioBuf) };
+    }
+
+    // Venice sometimes returns completed audio as JSON with base64
+    if (data.status === 'COMPLETE' && data.data) {
+      return { status: 'COMPLETE', audio: Buffer.from(data.data, 'base64') };
+    }
+
+    // Error response from Venice
+    if (data.error || data.detail) {
+      return { status: 'FAILED', error: data.error || data.detail };
+    }
+  } catch {
+    // Body wasn't valid JSON — could be raw audio bytes
+    // Use the bodyText we already read
+    const buf = Buffer.from(bodyText, 'binary');
+    if (buf.length > 1000) {
+      return { status: 'COMPLETE', audio: buf };
     }
   }
 
+  // Unknown state — treat as still processing but log a warning
+  console.warn('[retrieveMusic] Unexpected response, content-type:', contentType, 'body length:', bodyText.length);
   return { status: 'PROCESSING' };
 }
 
