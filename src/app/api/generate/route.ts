@@ -108,17 +108,19 @@ export async function POST(req: NextRequest) {
 
       try {
         const { queueId, model } = await queueMusic({
-          model: 'minimax-music-v2',
+          model: 'ace-step-15',
           prompt,
-          durationSeconds: 30,
-          forceInstrumental: true,
+          durationSeconds: 60,
         })
 
         return NextResponse.json({ queueId, model })
       } catch (err: any) {
-        // Music is optional; return a graceful failure
         console.error('Music queue failed:', err.message)
-        return NextResponse.json({ queueId: null, model: null })
+        // Surface the error so the client can tell the user music failed.
+        return NextResponse.json(
+          { queueId: null, model: null, error: err.message || 'Music queue failed' },
+          { status: 200 }
+        )
       }
     }
 

@@ -25,6 +25,7 @@ interface ForgeResult {
   narrationBase64: string
   musicQueueId?: string
   musicModel?: string
+  musicBase64?: string
 }
 
 export default function ForgePage() {
@@ -110,11 +111,19 @@ export default function ForgePage() {
         })
         if (musicRes.ok) {
           musicResult = await musicRes.json()
-          setProgress(p => ({ ...p, music: true }))
-          setMusicStatus('processing')
+          if (musicResult.queueId && musicResult.model) {
+            setProgress(p => ({ ...p, music: true }))
+            setMusicStatus('processing')
+          } else {
+            console.warn('Music queue returned no id:', musicResult)
+            setMusicStatus('failed')
+          }
+        } else {
+          setMusicStatus('failed')
         }
-      } catch {
-        // Music is optional, don't fail the whole thing
+      } catch (e) {
+        console.warn('Music queue threw:', e)
+        setMusicStatus('failed')
       }
 
       const vibeId = `vibe_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
@@ -166,7 +175,7 @@ export default function ForgePage() {
 
         if (data.status === 'COMPLETE' && data.musicBase64) {
           setMusicStatus('complete')
-          // Update the stored vibe with music
+          setResult(prev => prev ? { ...prev, musicBase64: data.musicBase64 } : prev)
           updateVibeWithMusic(vibeId, data.musicBase64)
           return
         }
@@ -365,9 +374,22 @@ export default function ForgePage() {
                     </div>
                   </div>
                 )}
-                {musicStatus === 'complete' && (
-                  <div className="mb-6 p-4 rounded-xl bg-accent/10 border border-accent/20">
-                    <span className="text-sm text-accent">🎵 Soundtrack ready! Check your history for the full experience.</span>
+                {musicStatus === 'complete' && result.musicBase64 && (
+                  <div className="mb-6 p-4 rounded-xl bg-surface-raised border border-accent/20">
+                    <div className="flex items-center gap-2 mb-3">
+                      <span>🎵</span>
+                      <span className="text-sm font-medium text-accent">Your custom soundtrack</span>
+                    </div>
+                    <audio
+                      controls
+                      className="w-full h-10"
+                      src={`data:audio/mp3;base64,${result.musicBase64}`}
+                    />
+                  </div>
+                )}
+                {musicStatus === 'failed' && (
+                  <div className="mb-6 p-4 rounded-xl bg-surface-raised border border-border">
+                    <span className="text-sm text-base-400">🎵 Soundtrack unavailable for this vibe.</span>
                   </div>
                 )}
               </div>

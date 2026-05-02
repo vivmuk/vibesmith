@@ -132,16 +132,20 @@ export async function queueMusic(params: {
   lyricsPrompt?: string;
   forceInstrumental?: boolean;
 }): Promise<{ queueId: string; model: string }> {
+  // ace-step-15: $0.03/track, supports duration, lyrics optional (omit → instrumental).
+  // Does NOT support `force_instrumental`. Don't send it.
+  const model = params.model || 'ace-step-15';
+  const body: Record<string, unknown> = {
+    model,
+    prompt: params.prompt,
+    duration_seconds: params.durationSeconds ?? 60,
+  };
+  if (params.lyricsPrompt) body.lyrics_prompt = params.lyricsPrompt;
+
   const res = await fetch(`${VENICE_BASE}/audio/queue`, {
     method: 'POST',
     headers: headers(),
-    body: JSON.stringify({
-      model: params.model || 'minimax-music-v2',
-      prompt: params.prompt,
-      duration_seconds: params.durationSeconds ?? 30,
-      force_instrumental: params.forceInstrumental ?? true,
-      ...(params.lyricsPrompt ? { lyrics_prompt: params.lyricsPrompt } : {}),
-    }),
+    body: JSON.stringify(body),
   });
 
   if (!res.ok) {
